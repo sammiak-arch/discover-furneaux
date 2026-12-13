@@ -186,7 +186,7 @@ async function searchRegion(apiKey, region) {
   url.searchParams.set("key", apiKey);
 
   // Correct ATDW region parameter.
-  url.searchParams.set("rg", region.id);
+ url.searchParams.set("st", "TAS");
 
   // All categories. No cats or term restriction.
   url.searchParams.set("size", "100");
