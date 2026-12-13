@@ -187,7 +187,11 @@ async function searchRegion(apiKey, region) {
 
   // Correct ATDW region parameter.
 url.searchParams.set("st", "TAS");
-url.searchParams.set("term", "Whitemark");
+url.searchParams.set("additionalQuery", 'productPostcode:("7255")');
+url.searchParams.set("size", "100");
+url.searchParams.set("pge", "1");
+url.searchParams.set("out", "xml");
+
 
   // All categories. No cats or term restriction.
   url.searchParams.set("size", "100");
