@@ -1,5 +1,5 @@
 // Preview-only ATDW connectivity test. Requires Cloudflare Access JWT verification.
-// Secrets / variables: ATDW_API_KEY, CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD.
+// Secrets / variables: ATDW_API_KEY, ACCESS_TEAM_DOMAIN, ACCESS_AUD (same as working Admin).
 function json(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
     status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
@@ -11,8 +11,8 @@ function decodeBase64Url(value) {
   return Uint8Array.from(bytes, c => c.charCodeAt(0));
 }
 async function verifyAccess(request, env) {
-  const domain = (env.CF_ACCESS_TEAM_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
-  const aud = (env.CF_ACCESS_AUD || '').trim();
+  const domain = (env.ACCESS_TEAM_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
+  const aud = (env.ACCESS_AUD || '').trim();
   if (!domain || !aud || !/^[a-z0-9-]+\.cloudflareaccess\.com$/i.test(domain)) throw Error('Access verifier not configured');
   const token = request.headers.get('Cf-Access-Jwt-Assertion');
   if (!token) return false;
