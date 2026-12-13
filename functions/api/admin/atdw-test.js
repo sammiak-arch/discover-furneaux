@@ -184,7 +184,6 @@ export async function onRequestGet({ request, env }) {
 
     url.searchParams.set("key", apiKey);
     url.searchParams.set("cats", "ACCOMM");
-    url.searchParams.set("term", "Flinders Island");
     url.searchParams.set("size", "10");
     url.searchParams.set("page", "1");
     url.searchParams.set("output", "json");
