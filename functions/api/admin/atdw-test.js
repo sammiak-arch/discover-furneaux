@@ -34,8 +34,17 @@ async function verifyAccess(request, env) {
 export async function onRequestGet({ request, env }) {
   try {
     if (!await verifyAccess(request, env)) return json({ error: 'Unauthorised' }, 401);
-    if (!env.ATDW_API_KEY) return json({ error: 'ATDW_API_KEY is missing in Preview' }, 500);
-    const url = new URL('https://atlas.atdw-online.com.au/api/atlas/products');
+if (!env.ATDW_API_KEY) {
+  return json({
+    error: 'ATDW_API_KEY is missing in Preview',
+    diagnostics: {
+      keyExists: Object.prototype.hasOwnProperty.call(env, 'ATDW_API_KEY'),
+      keyType: typeof env.ATDW_API_KEY,
+      accessAudExists: Boolean(env.ACCESS_AUD),
+      accessDomainExists: Boolean(env.ACCESS_TEAM_DOMAIN)
+    }
+  }, 500);
+}    const url = new URL('https://atlas.atdw-online.com.au/api/atlas/products');
     url.searchParams.set('key', env.ATDW_API_KEY);
     url.searchParams.set('cats', 'ACCOMM');
     url.searchParams.set('term', 'Flinders Island');
