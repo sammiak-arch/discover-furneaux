@@ -60,7 +60,7 @@ if (!env.ATDW_API_KEY) {
     url.searchParams.set('size', '10');
     url.searchParams.set('page', '1');
     url.searchParams.set('output', 'json');
-    const response = await fetch(url.toString(), { headers: { Accept: 'application/json' }, redirect: 'error' });
+  const response = await fetch(url.toString(), { headers: { Accept: 'application/json' }, redirect: 'manual' });
     const body = await response.text();
     if (!response.ok) return json({ connected: false, upstreamStatus: response.status, message: 'ATDW request failed; check credentials and endpoint parameters.' }, 502);
     let parsed;
