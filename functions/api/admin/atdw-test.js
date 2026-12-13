@@ -1,9 +1,15 @@
 
 //
 // Discover Flinders Island
-// ATDW Postcode 7255 - All Categories Test
+// Live ATDW API Retrieval
 // PREVIEW ONLY - READ ONLY
 //
+// Default: all categories, postcode 7255
+// Optional: ?productId=ATDW_ID for full product details
+//
+
+const ATDW_BASE =
+  "https://atlas.atdw-online.com.au/api/atlas";
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
@@ -16,13 +22,18 @@ function json(data, status = 200) {
 }
 
 function decodeBase64Url(value) {
-  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const base64 = value
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
 
   const bytes = atob(
     base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")
   );
 
-  return Uint8Array.from(bytes, c => c.charCodeAt(0));
+  return Uint8Array.from(
+    bytes,
+    c => c.charCodeAt(0)
+  );
 }
 
 async function verifyAccess(request, env) {
@@ -145,7 +156,8 @@ function decodeXml(value) {
         return named[entity.toLowerCase()] || match;
       }
 
-      const hex = entity[1]?.toLowerCase() === "x";
+      const hex =
+        entity[1]?.toLowerCase() === "x";
 
       const number = parseInt(
         entity.slice(hex ? 2 : 1),
@@ -203,7 +215,11 @@ function decodeResponse(bytes, contentType) {
 
   if (
     (data[0] === 0xFF && data[1] === 0xFE) ||
-    /utf-16le/i.test(contentType)
+    /utf-16le/i.test(contentType) ||
+    (
+      data[0] === 0x3C &&
+      data[1] === 0x00
+    )
   ) {
     encoding = "utf-16le";
   } else if (
@@ -211,12 +227,6 @@ function decodeResponse(bytes, contentType) {
     /utf-16be/i.test(contentType)
   ) {
     encoding = "utf-16be";
-  } else if (
-    data.length > 4 &&
-    data[0] === 0x3C &&
-    data[1] === 0x00
-  ) {
-    encoding = "utf-16le";
   }
 
   return new TextDecoder(encoding)
@@ -224,27 +234,14 @@ function decodeResponse(bytes, contentType) {
     .replace(/^\uFEFF/, "");
 }
 
-async function searchPostcode(apiKey) {
-  const url = new URL(
-    "https://atlas.atdw-online.com.au/api/atlas/products"
-  );
+async function fetchAtdw(path, params, apiKey) {
+  const url = new URL(`${ATDW_BASE}/${path}`);
 
   url.searchParams.set("key", apiKey);
 
-  // All categories within postcode 7255.
-  url.searchParams.set("st", "TAS");
-
-  url.searchParams.set(
-    "additionalQuery",
-    'productPostcode:("7255")'
-  );
-
-  // First page, up to 100 records.
-  url.searchParams.set("size", "100");
-  url.searchParams.set("pge", "1");
-  url.searchParams.set("out", "xml");
-
-  // No cats, term, region or radius restriction.
+  for (const [name, value] of Object.entries(params)) {
+    url.searchParams.set(name, String(value));
+  }
 
   const response = await fetch(url.toString(), {
     headers: {
@@ -254,45 +251,94 @@ async function searchPostcode(apiKey) {
   });
 
   if (!response.ok) {
-    return {
-      status: response.status,
-      error: "ATDW returned an HTTP error or redirect."
-    };
+    throw Error(
+      `ATDW ${path} request failed: HTTP ${response.status}`
+    );
   }
 
   const contentType =
     response.headers.get("content-type") || "";
 
-  const bytes = await response.arrayBuffer();
-
   const xml = decodeResponse(
-    bytes,
+    await response.arrayBuffer(),
     contentType
   );
 
-  if (!/<atdw_search_response(?:\s|>)/i.test(xml)) {
-    return {
-      status: response.status,
-      error: "Unexpected response structure.",
-      rootSample: xml.slice(0, 200)
-    };
+  if (!xml.trim().startsWith("<")) {
+    throw Error("ATDW returned an unexpected format");
   }
 
-  const records = getBlocks(
-    xml,
-    "product_record"
-  );
+  return xml;
+}
 
-  const products = records.map(record => ({
-    atdwId: getField(record, "product_id"),
-    name: getField(record, "product_name"),
-    category: getField(
-      record,
-      "product_category_id"
-    ),
-    region: getField(record, "region"),
-    area: getField(record, "area")
-  }));
+async function getCatalogue(apiKey) {
+  const allProducts = new Map();
+  const pageSize = 100;
+  const maxPages = 20;
+
+  let pagesFetched = 0;
+  let morePages = false;
+
+  for (let page = 1; page <= maxPages; page++) {
+    const xml = await fetchAtdw(
+      "products",
+      {
+        st: "TAS",
+        additionalQuery:
+          'productPostcode:("7255")',
+        size: pageSize,
+        pge: page,
+        out: "xml"
+      },
+      apiKey
+    );
+
+    if (!/<atdw_search_response(?:\s|>)/i.test(xml)) {
+      throw Error(
+        "Unexpected ATDW catalogue response structure"
+      );
+    }
+
+    const records = getBlocks(
+      xml,
+      "product_record"
+    );
+
+    pagesFetched++;
+
+    for (const record of records) {
+      const atdwId = getField(
+        record,
+        "product_id"
+      );
+
+      if (!atdwId) continue;
+
+      allProducts.set(atdwId, {
+        atdwId,
+        name: getField(
+          record,
+          "product_name"
+        ),
+        category: getField(
+          record,
+          "product_category_id"
+        ),
+        region: getField(record, "region"),
+        area: getField(record, "area")
+      });
+    }
+
+    if (records.length < pageSize) {
+      break;
+    }
+
+    if (page === maxPages) {
+      morePages = true;
+    }
+  }
+
+  const products = [...allProducts.values()];
 
   const categoryCounts = {};
 
@@ -305,13 +351,40 @@ async function searchPostcode(apiKey) {
   }
 
   return {
-    status: response.status,
-    recordsInResponse: records.length,
-    page: 1,
-    pageSize: 100,
-    possibleMorePages: records.length === 100,
+    postcode: "7255",
+    state: "TAS",
+    recordsReturned: products.length,
+    pagesFetched,
+    morePages,
     categoryCounts,
     products
+  };
+}
+
+async function getProduct(apiKey, productId) {
+  const xml = await fetchAtdw(
+    "product",
+    {
+      productId,
+      out: "xml"
+    },
+    apiKey
+  );
+
+  // Preserve the complete ATDW response so
+  // we can inspect all fields before mapping.
+  return {
+    atdwId: productId,
+    name: getField(xml, "product_name"),
+    category: getField(
+      xml,
+      "product_category_id"
+    ),
+    description: getField(
+      xml,
+      "product_description"
+    ),
+    rawXml: xml
   };
 }
 
@@ -337,40 +410,61 @@ export async function onRequestGet({
       }, 500);
     }
 
-    const result = await searchPostcode(apiKey);
+    const requestUrl = new URL(request.url);
 
-    if (result.error) {
+    const productId = requestUrl.searchParams.get(
+      "productId"
+    );
+
+    // Full product retrieval when an ID is supplied.
+    if (productId !== null) {
+      if (!/^[a-f0-9]{24}$/i.test(productId)) {
+        return json({
+          error: "Invalid ATDW product ID"
+        }, 400);
+      }
+
+      const product = await getProduct(
+        apiKey,
+        productId
+      );
+
       return json({
-        connected: false,
-        test: "ATDW Postcode 7255",
-        ...result
-      }, 502);
+        connected: true,
+        source: "Live ATDW API",
+        retrievedAt: new Date().toISOString(),
+        mode: "full-product",
+        product,
+        readOnly: true
+      });
     }
+
+    // Default: current postcode catalogue.
+    const catalogue = await getCatalogue(apiKey);
 
     return json({
       connected: true,
-      test: "All ATDW categories - Postcode 7255",
-      geographicParameter: "additionalQuery",
-      geographicValue: 'productPostcode:("7255")',
-      state: "TAS",
-      postcode: "7255",
-      recordsReturned: result.recordsInResponse,
-      page: result.page,
-      pageSize: result.pageSize,
-      possibleMorePages: result.possibleMorePages,
-      categoryCounts: result.categoryCounts,
-      products: result.products,
-      note: [
-        "Read-only preview test.",
-        "No listings imported or modified.",
-        "Production is untouched."
-      ].join(" ")
+      source: "Live ATDW API",
+      retrievedAt: new Date().toISOString(),
+      mode: "catalogue",
+      ...catalogue,
+      readOnly: true,
+      note:
+        "Live API retrieval only. No database changes."
     });
 
   } catch (err) {
+    console.error(
+      "ATDW live retrieval failed:",
+      err instanceof Error
+        ? err.message
+        : "Unknown error"
+    );
+
     return json({
-      error: "ATDW postcode test failed",
-      message: "Check the Preview function logs."
-    }, 500);
+      connected: false,
+      error: "ATDW live retrieval failed",
+      message: "Check Preview function logs."
+    }, 502);
   }
 }
