@@ -187,8 +187,7 @@ async function searchRegion(apiKey, region) {
 
   // Correct ATDW region parameter.
 url.searchParams.set("st", "TAS");
-url.searchParams.set("latlong", "-40.12,148.02");
-url.searchParams.set("dist", "100");
+url.searchParams.set("term", "Whitemark");
 
   // All categories. No cats or term restriction.
   url.searchParams.set("size", "100");
