@@ -1,7 +1,8 @@
 
-// Preview-only ATDW connectivity test.
-// Requires Cloudflare Access authentication.
-// No listings are imported or modified.
+//
+// ATDW XML inspection - Preview only
+// Read-only. No database changes.
+//
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
@@ -44,7 +45,6 @@ async function verifyAccess(request, env) {
   if (parts.length !== 3) return false;
 
   let header, payload;
-
   try {
     header = JSON.parse(
       new TextDecoder().decode(decodeBase64Url(parts[0]))
@@ -62,9 +62,7 @@ async function verifyAccess(request, env) {
     payload.iss !== `https://${domain}` ||
     !Array.isArray(payload.aud) ||
     !payload.aud.includes(aud)
-  ) {
-    return false;
-  }
+  ) return false;
 
   const now = Math.floor(Date.now() / 1000);
 
@@ -72,18 +70,13 @@ async function verifyAccess(request, env) {
     typeof payload.exp !== "number" ||
     payload.exp <= now ||
     (typeof payload.nbf === "number" && payload.nbf > now)
-  ) {
-    return false;
-  }
+  ) return false;
 
   const certs = await fetch(
-    `https://${domain}/cdn-cgi/access/certs`,
-    { cf: { cacheTtl: 300, cacheEverything: true } }
+    `https://${domain}/cdn-cgi/access/certs`
   );
 
-  if (!certs.ok) {
-    throw Error("Could not load Access signing keys");
-  }
+  if (!certs.ok) throw Error("Access signing keys unavailable");
 
   const keys = (await certs.json()).keys || [];
   const jwk = keys.find(
@@ -113,135 +106,97 @@ async function verifyAccess(request, env) {
 
 export async function onRequestGet({ request, env }) {
   try {
-    // Verify Cloudflare Access before running diagnostics.
     if (!(await verifyAccess(request, env))) {
       return json({ error: "Unauthorised" }, 401);
     }
 
-    // Check API key availability without exposing its value.
-    if (
-      typeof env.ATDW_API_KEY !== "string" ||
-      !env.ATDW_API_KEY.trim()
-    ) {
-      return json({
-        error: "ATDW_API_KEY is missing in Preview",
-        diagnostics: {
-          keyExists: Object.prototype.hasOwnProperty.call(
-            env, "ATDW_API_KEY"
-          ),
-          keyType: typeof env.ATDW_API_KEY
-        }
-      }, 500);
+    const apiKey = env.ATDW_API_KEY;
+
+    if (typeof apiKey !== "string" || !apiKey.trim()) {
+      return json({ error: "ATDW API key unavailable" }, 500);
     }
 
-    // ATDW test request.
     const url = new URL(
       "https://atlas.atdw-online.com.au/api/atlas/products"
     );
 
-    url.searchParams.set("key", env.ATDW_API_KEY);
+    url.searchParams.set("key", apiKey);
     url.searchParams.set("cats", "ACCOMM");
     url.searchParams.set("term", "Flinders Island");
     url.searchParams.set("size", "10");
     url.searchParams.set("page", "1");
     url.searchParams.set("output", "json");
 
-    // Manual redirect handling prevents automatic forwarding.
     const response = await fetch(url.toString(), {
-      headers: {
-        Accept: "application/json"
-      },
+      headers: { Accept: "application/json" },
       redirect: "manual"
     });
-
-    // Read the body after the response has been received.
-    const body = await response.text();
 
     const contentType =
       response.headers.get("content-type") || "unknown";
 
-    // Never expose raw response text or redirect URLs,
-    // as these could contain credentials or private data.
     if (response.status >= 300 && response.status < 400) {
       return json({
-        connected: false,
         status: response.status,
-        contentType,
         responseFormat: "redirect",
-        redirectPresent: Boolean(
-          response.headers.get("location")
-        ),
-        message: "ATDW returned a redirect. No data imported."
+        message: "ATDW returned a redirect."
       });
     }
 
-    let parsed = null;
-    let isJson = false;
+    // Decode using the character encoding reported by ATDW.
+    const bytes = await response.arrayBuffer();
 
-    try {
-      parsed = JSON.parse(body);
-      isJson = true;
-    } catch {
-      // The response is not valid JSON.
+    const encoding = /utf-16le/i.test(contentType)
+      ? "utf-16le"
+      : /utf-16be/i.test(contentType)
+        ? "utf-16be"
+        : "utf-8";
+
+    const body = new TextDecoder(encoding).decode(bytes)
+      .replace(/^\uFEFF/, "");
+
+    // Extract structural XML element names only.
+    // Do not return raw XML, business details or credentials.
+    const tags = [...body.matchAll(
+      /<([A-Za-z_][\w:.-]*)(?=[\s/>])/g
+    )].map(match => match[1]);
+
+    const counts = {};
+    for (const tag of tags) {
+      counts[tag] = (counts[tag] || 0) + 1;
     }
 
-    let responseFormat = "unknown";
+    const rootTag = tags[0] || null;
 
-    if (isJson) {
-      responseFormat = "JSON";
-    } else if (
-      contentType.includes("xml") ||
-      body.trimStart().startsWith("<?xml")
-    ) {
-      responseFormat = "XML";
-    } else if (
-      contentType.includes("html") ||
-      /<!doctype html|<html[\s>]/i.test(body.slice(0, 500))
-    ) {
-      responseFormat = "HTML";
-    } else if (!body.trim()) {
-      responseFormat = "empty";
-    } else {
-      responseFormat = "text or other";
-    }
+    const commonTags = Object.entries(counts)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 20)
+      .map(([name, count]) => ({ name, count }));
 
-    const items = isJson
-      ? (
-          Array.isArray(parsed)
-            ? parsed
-            : (
-                parsed?.products ||
-                parsed?.Products ||
-                parsed?.results ||
-                parsed?.Results ||
-                parsed?.items ||
-                parsed?.Items
-              )
-        )
-      : null;
+    const looksLikeXml =
+      /^\s*(?:<\?xml[^>]*\?>\s*)?</.test(body);
+
+    const possibleErrorTags = tags.filter(
+      tag => /^(?:\w+:)?(?:error|fault|exception)$/i.test(tag)
+    );
 
     return json({
       connected: response.ok,
       status: response.status,
       contentType,
-      responseFormat,
-      isJson,
-      returned: Array.isArray(items) ? items.length : null,
-      responseKeys:
-        isJson && parsed && !Array.isArray(parsed)
-          && typeof parsed === "object"
-          ? Object.keys(parsed).slice(0, 15)
-          : [],
-      message: response.ok
-        ? "ATDW responded. Inspect the format and results."
-        : "ATDW returned an HTTP error.",
-      note: "Read-only test. No listings imported or modified."
+      encoding,
+      responseFormat: looksLikeXml ? "XML" : "other",
+      rootTag,
+      commonTags,
+      possibleErrorTags: [...new Set(possibleErrorTags)],
+      responseBytes: bytes.byteLength,
+      message: "XML structure inspected. No data imported."
     });
 
   } catch (err) {
     return json({
-      error: "Connection test could not complete",
-      detail: err.message
+      error: "ATDW inspection failed",
+      detail: "Check the Preview function logs."
     }, 500);
   }
 }
