@@ -192,7 +192,7 @@ url.searchParams.set("dist", "100");
 
   // All categories. No cats or term restriction.
   url.searchParams.set("size", "100");
-  url.searchParams.set("pge", "1");
+  url.searchParams.set("pge", "2");
   url.searchParams.set("out", "xml");
 
   const response = await fetch(url.toString(), {
