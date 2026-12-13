@@ -1,7 +1,7 @@
 
 //
-// Discover Flinders Island - ATDW Accommodation Preview
-// Preview branch only. Read-only: no database changes.
+// Discover Flinders Island - ATDW Tasmania Location Lookup
+// Preview only. Read-only. No database changes.
 //
 
 function json(data, status = 200) {
@@ -107,7 +107,6 @@ async function verifyAccess(request, env) {
   );
 }
 
-// Decode common XML entities without requiring DOMParser.
 function decodeXml(value) {
   return value.replace(
     /&(#x[0-9a-f]+|#[0-9]+|amp|lt|gt|quot|apos);/gi,
@@ -144,12 +143,10 @@ function decodeXml(value) {
 
 function getBlocks(xml, tag) {
   const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
   const regex = new RegExp(
     `<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}\\s*>`,
     "gi"
   );
-
   return [...xml.matchAll(regex)].map(match => match[1]);
 }
 
@@ -166,6 +163,18 @@ function getField(xml, tag) {
   ) || null;
 }
 
+function decodeResponse(bytes, contentType) {
+  const encoding = /utf-16le/i.test(contentType)
+    ? "utf-16le"
+    : /utf-16be/i.test(contentType)
+      ? "utf-16be"
+      : "utf-8";
+
+  return new TextDecoder(encoding)
+    .decode(bytes)
+    .replace(/^\uFEFF/, "");
+}
+
 export async function onRequestGet({ request, env }) {
   try {
     if (!(await verifyAccess(request, env))) {
@@ -178,18 +187,17 @@ export async function onRequestGet({ request, env }) {
       return json({ error: "ATDW API key unavailable" }, 500);
     }
 
+    const endpoint = "regions";
+
     const url = new URL(
-      "https://atlas.atdw-online.com.au/api/atlas/products"
+      `https://atlas.atdw-online.com.au/api/atlas/${endpoint}`
     );
 
     url.searchParams.set("key", apiKey);
-    url.searchParams.set("cats", "ACCOMM");
-    url.searchParams.set("size", "10");
-    url.searchParams.set("page", "1");
-    url.searchParams.set("output", "json");
+    url.searchParams.set("st", "TAS");
 
     const response = await fetch(url.toString(), {
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/xml" },
       redirect: "manual"
     });
 
@@ -198,7 +206,7 @@ export async function onRequestGet({ request, env }) {
         connected: false,
         status: response.status,
         message: "ATDW returned a redirect."
-      });
+      }, 502);
     }
 
     if (!response.ok) {
@@ -213,75 +221,60 @@ export async function onRequestGet({ request, env }) {
       response.headers.get("content-type") || "";
 
     const bytes = await response.arrayBuffer();
+    const xml = decodeResponse(bytes, contentType);
 
-    const encoding = /utf-16le/i.test(contentType)
-      ? "utf-16le"
-      : /utf-16be/i.test(contentType)
-        ? "utf-16be"
-        : "utf-8";
+    const tags = [...xml.matchAll(
+      /<([A-Za-z_][\w:.-]*)(?:\s[^>]*)?>/g
+    )].map(match => match[1]);
 
-    const xml = new TextDecoder(encoding)
-      .decode(bytes)
-      .replace(/^\uFEFF/, "");
+    const counts = {};
 
-    if (!/<atdw_search_response(?:\s|>)/i.test(xml)) {
-      return json({
-        connected: true,
-        status: response.status,
-        message: "Unexpected response structure."
-      });
+    for (const tag of tags) {
+      counts[tag] = (counts[tag] || 0) + 1;
     }
 
-    // Inspect individual product records.
-    const records = getBlocks(xml, "product_record");
+    const repeatedTags = Object.entries(counts)
+      .filter(([tag, count]) =>
+        count > 1 &&
+        !tag.startsWith("xml")
+      )
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 15)
+      .map(([tag, count]) => ({ tag, count }));
 
-    const products = records.map(record => {
-      const addressBlock =
-        getBlocks(record, "address")[0] || "";
+    const rootTag = tags.find(tag =>
+      !tag.startsWith("xml")
+    ) || null;
 
-      const description =
-        getField(record, "product_description");
+    const relevantTags = Object.keys(counts)
+      .filter(tag =>
+        /region|area|location|name|code|id/i.test(tag)
+      )
+      .slice(0, 40);
 
-      return {
-        atdwId: getField(record, "product_id"),
-        productNumber: getField(record, "product_number"),
-        name: getField(record, "product_name"),
-        description: description
-          ? description.slice(0, 350)
-          : null,
-        categoryId: getField(
-          record, "product_category_id"
-        ),
-        address: getField(
-          addressBlock, "address_line"
-        ),
-        region: getField(record, "region"),
-        area: getField(record, "area"),
-        updated: getField(
-          record, "product_update_date"
-        ),
-        expires: getField(
-          record, "atdw_expiry_date"
-        ),
-        hasImage: Boolean(
-          getField(record, "product_image")
-        )
-      };
-    });
+    const fields = {};
+
+    for (const tag of relevantTags) {
+      fields[tag] = getField(xml, tag);
+    }
 
     return json({
       connected: true,
       status: response.status,
-      category: "ACCOMM",
-      searchTerm: "Flinders Island",
-      recordsInResponse: records.length,
-      products,
-      note: "Read-only preview. No listings imported or modified."
+      endpoint,
+      state: "TAS",
+      rootTag,
+      repeatedTags,
+      fields,
+      xmlSample: xml
+        .replace(/<key>[\s\S]*?<\/key>/gi, "<key>[redacted]</key>")
+        .slice(0, 3500),
+      note: "Read-only location lookup. No listings imported or modified."
     });
 
   } catch (err) {
     return json({
-      error: "ATDW preview failed",
+      error: "ATDW location lookup failed",
       message: "Check the Preview function logs."
     }, 500);
   }
