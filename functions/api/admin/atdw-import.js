@@ -36,7 +36,7 @@ function base64url(value) {
   );
 }
 
-async function authorised(request, env) {
+export async function authorised(request, env) {
   const domain = String(env.ACCESS_TEAM_DOMAIN || "")
     .trim()
     .replace(/^https?:\/\//, "")
