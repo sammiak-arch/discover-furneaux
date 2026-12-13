@@ -1,6 +1,6 @@
 
 //
-// Discover Flinders Island - ATDW Tasmania Location Lookup
+// Discover Flinders Island - ATDW All Categories Test
 // Preview only. Read-only. No database changes.
 //
 
@@ -143,10 +143,12 @@ function decodeXml(value) {
 
 function getBlocks(xml, tag) {
   const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
   const regex = new RegExp(
     `<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}\\s*>`,
     "gi"
   );
+
   return [...xml.matchAll(regex)].map(match => match[1]);
 }
 
@@ -175,6 +177,80 @@ function decodeResponse(bytes, contentType) {
     .replace(/^\uFEFF/, "");
 }
 
+async function searchRegion(apiKey, region) {
+  const url = new URL(
+    "https://atlas.atdw-online.com.au/api/atlas/products"
+  );
+
+  url.searchParams.set("key", apiKey);
+  url.searchParams.set("region", region.code);
+  url.searchParams.set("size", "100");
+  url.searchParams.set("page", "1");
+
+  // No cats parameter: request all categories.
+  // No term parameter: do not restrict by keyword.
+
+  const response = await fetch(url.toString(), {
+    headers: { Accept: "application/xml" },
+    redirect: "manual"
+  });
+
+  if (!response.ok) {
+    return {
+      region: region.name,
+      regionCode: region.code,
+      status: response.status,
+      error: "ATDW returned a non-success status."
+    };
+  }
+
+  const contentType =
+    response.headers.get("content-type") || "";
+
+  const bytes = await response.arrayBuffer();
+  const xml = decodeResponse(bytes, contentType);
+
+  if (!/<atdw_search_response(?:\s|>)/i.test(xml)) {
+    return {
+      region: region.name,
+      regionCode: region.code,
+      status: response.status,
+      error: "Unexpected response structure.",
+      rootSample: xml.slice(0, 250)
+    };
+  }
+
+  const records = getBlocks(xml, "product_record");
+
+  const products = records.map(record => ({
+    atdwId: getField(record, "product_id"),
+    name: getField(record, "product_name"),
+    category: getField(record, "product_category_id"),
+    region: getField(record, "region"),
+    area: getField(record, "area")
+  }));
+
+  const categoryCounts = {};
+
+  for (const product of products) {
+    const category = product.category || "Unknown";
+    categoryCounts[category] =
+      (categoryCounts[category] || 0) + 1;
+  }
+
+  return {
+    region: region.name,
+    regionCode: region.code,
+    status: response.status,
+    recordsInResponse: records.length,
+    page: 1,
+    pageSize: 100,
+    possibleMorePages: records.length === 100,
+    categoryCounts,
+    products
+  };
+}
+
 export async function onRequestGet({ request, env }) {
   try {
     if (!(await verifyAccess(request, env))) {
@@ -187,94 +263,53 @@ export async function onRequestGet({ request, env }) {
       return json({ error: "ATDW API key unavailable" }, 500);
     }
 
-    const endpoint = "regions";
+    const regions = [
+      {
+        name: "Flinders Island Tourism Region",
+        code: "RTAFLINDERS"
+      },
+      {
+        name: "Flinders Island Local Government Area",
+        code: "LGAFI"
+      }
+    ];
 
-    const url = new URL(
-      `https://atlas.atdw-online.com.au/api/atlas/${endpoint}`
-    );
+    const results = [];
 
-    url.searchParams.set("key", apiKey);
-    url.searchParams.set("st", "TAS");
-
-    const response = await fetch(url.toString(), {
-      headers: { Accept: "application/xml" },
-      redirect: "manual"
-    });
-
-    if (response.status >= 300 && response.status < 400) {
-      return json({
-        connected: false,
-        status: response.status,
-        message: "ATDW returned a redirect."
-      }, 502);
+    for (const region of regions) {
+      results.push(await searchRegion(apiKey, region));
     }
 
-    if (!response.ok) {
-      return json({
-        connected: false,
-        status: response.status,
-        message: "ATDW returned an HTTP error."
-      }, 502);
-    }
+    const uniqueProducts = new Map();
 
-    const contentType =
-      response.headers.get("content-type") || "";
-
-    const bytes = await response.arrayBuffer();
-    const xml = decodeResponse(bytes, contentType);
-
-    const tags = [...xml.matchAll(
-      /<([A-Za-z_][\w:.-]*)(?:\s[^>]*)?>/g
-    )].map(match => match[1]);
-
-    const counts = {};
-
-    for (const tag of tags) {
-      counts[tag] = (counts[tag] || 0) + 1;
-    }
-
-    const repeatedTags = Object.entries(counts)
-      .filter(([tag, count]) =>
-        count > 1 &&
-        !tag.startsWith("xml")
-      )
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 15)
-      .map(([tag, count]) => ({ tag, count }));
-
-    const rootTag = tags.find(tag =>
-      !tag.startsWith("xml")
-    ) || null;
-
-    const relevantTags = Object.keys(counts)
-      .filter(tag =>
-        /region|area|location|name|code|id/i.test(tag)
-      )
-      .slice(0, 40);
-
-    const fields = {};
-
-    for (const tag of relevantTags) {
-      fields[tag] = getField(xml, tag);
+    for (const result of results) {
+      for (const product of result.products || []) {
+        if (product.atdwId) {
+          uniqueProducts.set(product.atdwId, product);
+        }
+      }
     }
 
     return json({
-      connected: true,
-      status: response.status,
-      endpoint,
-      state: "TAS",
-      rootTag,
-      repeatedTags,
-      fields,
-      xmlSample: xml
-        .replace(/<key>[\s\S]*?<\/key>/gi, "<key>[redacted]</key>")
-        .slice(0, 3500),
-      note: "Read-only location lookup. No listings imported or modified."
+      connected: results.every(
+        result => result.status === 200 && !result.error
+      ),
+      test: "All ATDW categories - Flinders Island",
+      regionsTested: 2,
+      uniqueRecordsOnFirstPages: uniqueProducts.size,
+      results,
+      note: [
+        "Read-only preview.",
+        "Only page 1 of each region was requested.",
+        "Counts are not necessarily total ATDW records.",
+        "Region filter values require validation.",
+        "No listings imported or modified."
+      ].join(" ")
     });
 
   } catch (err) {
     return json({
-      error: "ATDW location lookup failed",
+      error: "ATDW all-categories test failed",
       message: "Check the Preview function logs."
     }, 500);
   }
