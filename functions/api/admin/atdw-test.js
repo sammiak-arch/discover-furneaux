@@ -1,7 +1,7 @@
 
 //
-// ATDW XML inspection - Preview only
-// Read-only. No database changes.
+// Discover Flinders Island - ATDW Accommodation Preview
+// Preview branch only. Read-only: no database changes.
 //
 
 function json(data, status = 200) {
@@ -45,6 +45,7 @@ async function verifyAccess(request, env) {
   if (parts.length !== 3) return false;
 
   let header, payload;
+
   try {
     header = JSON.parse(
       new TextDecoder().decode(decodeBase64Url(parts[0]))
@@ -76,7 +77,9 @@ async function verifyAccess(request, env) {
     `https://${domain}/cdn-cgi/access/certs`
   );
 
-  if (!certs.ok) throw Error("Access signing keys unavailable");
+  if (!certs.ok) {
+    throw Error("Could not load Access signing keys");
+  }
 
   const keys = (await certs.json()).keys || [];
   const jwk = keys.find(
@@ -102,6 +105,65 @@ async function verifyAccess(request, env) {
     decodeBase64Url(parts[2]),
     new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
   );
+}
+
+// Decode common XML entities without requiring DOMParser.
+function decodeXml(value) {
+  return value.replace(
+    /&(#x[0-9a-f]+|#[0-9]+|amp|lt|gt|quot|apos);/gi,
+    (match, entity) => {
+      const named = {
+        amp: "&",
+        lt: "<",
+        gt: ">",
+        quot: '"',
+        apos: "'"
+      };
+
+      if (entity[0] !== "#") {
+        return named[entity.toLowerCase()] || match;
+      }
+
+      const hex = entity[1]?.toLowerCase() === "x";
+      const number = parseInt(
+        entity.slice(hex ? 2 : 1),
+        hex ? 16 : 10
+      );
+
+      if (
+        !Number.isInteger(number) ||
+        number < 0 ||
+        number > 0x10FFFF ||
+        (number >= 0xD800 && number <= 0xDFFF)
+      ) return match;
+
+      return String.fromCodePoint(number);
+    }
+  );
+}
+
+function getBlocks(xml, tag) {
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+  const regex = new RegExp(
+    `<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}\\s*>`,
+    "gi"
+  );
+
+  return [...xml.matchAll(regex)].map(match => match[1]);
+}
+
+function getField(xml, tag) {
+  const block = getBlocks(xml, tag)[0];
+  if (block === undefined) return null;
+
+  return decodeXml(
+    block
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+      .replace(/<[^>]*>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+  ) || null;
 }
 
 export async function onRequestGet({ request, env }) {
@@ -132,18 +194,25 @@ export async function onRequestGet({ request, env }) {
       redirect: "manual"
     });
 
-    const contentType =
-      response.headers.get("content-type") || "unknown";
-
     if (response.status >= 300 && response.status < 400) {
       return json({
+        connected: false,
         status: response.status,
-        responseFormat: "redirect",
         message: "ATDW returned a redirect."
       });
     }
 
-    // Decode using the character encoding reported by ATDW.
+    if (!response.ok) {
+      return json({
+        connected: false,
+        status: response.status,
+        message: "ATDW returned an HTTP error."
+      }, 502);
+    }
+
+    const contentType =
+      response.headers.get("content-type") || "";
+
     const bytes = await response.arrayBuffer();
 
     const encoding = /utf-16le/i.test(contentType)
@@ -152,51 +221,69 @@ export async function onRequestGet({ request, env }) {
         ? "utf-16be"
         : "utf-8";
 
-    const body = new TextDecoder(encoding).decode(bytes)
+    const xml = new TextDecoder(encoding)
+      .decode(bytes)
       .replace(/^\uFEFF/, "");
 
-    // Extract structural XML element names only.
-    // Do not return raw XML, business details or credentials.
-    const tags = [...body.matchAll(
-      /<([A-Za-z_][\w:.-]*)(?=[\s/>])/g
-    )].map(match => match[1]);
-
-    const counts = {};
-    for (const tag of tags) {
-      counts[tag] = (counts[tag] || 0) + 1;
+    if (!/<atdw_search_response(?:\s|>)/i.test(xml)) {
+      return json({
+        connected: true,
+        status: response.status,
+        message: "Unexpected response structure."
+      });
     }
 
-    const rootTag = tags[0] || null;
+    // Inspect individual product records.
+    const records = getBlocks(xml, "product_record");
 
-    const commonTags = Object.entries(counts)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 20)
-      .map(([name, count]) => ({ name, count }));
+    const products = records.map(record => {
+      const addressBlock =
+        getBlocks(record, "address")[0] || "";
 
-    const looksLikeXml =
-      /^\s*(?:<\?xml[^>]*\?>\s*)?</.test(body);
+      const description =
+        getField(record, "product_description");
 
-    const possibleErrorTags = tags.filter(
-      tag => /^(?:\w+:)?(?:error|fault|exception)$/i.test(tag)
-    );
+      return {
+        atdwId: getField(record, "product_id"),
+        productNumber: getField(record, "product_number"),
+        name: getField(record, "product_name"),
+        description: description
+          ? description.slice(0, 350)
+          : null,
+        categoryId: getField(
+          record, "product_category_id"
+        ),
+        address: getField(
+          addressBlock, "address_line"
+        ),
+        region: getField(record, "region"),
+        area: getField(record, "area"),
+        updated: getField(
+          record, "product_update_date"
+        ),
+        expires: getField(
+          record, "atdw_expiry_date"
+        ),
+        hasImage: Boolean(
+          getField(record, "product_image")
+        )
+      };
+    });
 
     return json({
-      connected: response.ok,
+      connected: true,
       status: response.status,
-      contentType,
-      encoding,
-      responseFormat: looksLikeXml ? "XML" : "other",
-      rootTag,
-      commonTags,
-      possibleErrorTags: [...new Set(possibleErrorTags)],
-      responseBytes: bytes.byteLength,
-      message: "XML structure inspected. No data imported."
+      category: "ACCOMM",
+      searchTerm: "Flinders Island",
+      recordsInResponse: records.length,
+      products,
+      note: "Read-only preview. No listings imported or modified."
     });
 
   } catch (err) {
     return json({
-      error: "ATDW inspection failed",
-      detail: "Check the Preview function logs."
+      error: "ATDW preview failed",
+      message: "Check the Preview function logs."
     }, 500);
   }
 }
