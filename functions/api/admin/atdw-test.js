@@ -1,7 +1,8 @@
 
 //
-// Discover Flinders Island - ATDW All Categories Test
-// Preview only. Read-only. No database changes.
+// Discover Flinders Island - ATDW All Categories
+// Geographic Filter Test
+// PREVIEW ONLY - READ ONLY
 //
 
 function json(data, status = 200) {
@@ -183,12 +184,14 @@ async function searchRegion(apiKey, region) {
   );
 
   url.searchParams.set("key", apiKey);
-  url.searchParams.set("region", region.code);
-  url.searchParams.set("size", "100");
-  url.searchParams.set("page", "1");
 
-  // No cats parameter: request all categories.
-  // No term parameter: do not restrict by keyword.
+  // Correct ATDW region parameter.
+  url.searchParams.set("rg", region.id);
+
+  // All categories. No cats or term restriction.
+  url.searchParams.set("size", "100");
+  url.searchParams.set("pge", "1");
+  url.searchParams.set("out", "xml");
 
   const response = await fetch(url.toString(), {
     headers: { Accept: "application/xml" },
@@ -198,9 +201,9 @@ async function searchRegion(apiKey, region) {
   if (!response.ok) {
     return {
       region: region.name,
-      regionCode: region.code,
+      regionId: region.id,
       status: response.status,
-      error: "ATDW returned a non-success status."
+      error: "ATDW returned an HTTP error or redirect."
     };
   }
 
@@ -213,10 +216,10 @@ async function searchRegion(apiKey, region) {
   if (!/<atdw_search_response(?:\s|>)/i.test(xml)) {
     return {
       region: region.name,
-      regionCode: region.code,
+      regionId: region.id,
       status: response.status,
       error: "Unexpected response structure.",
-      rootSample: xml.slice(0, 250)
+      rootSample: xml.slice(0, 200)
     };
   }
 
@@ -240,7 +243,7 @@ async function searchRegion(apiKey, region) {
 
   return {
     region: region.name,
-    regionCode: region.code,
+    regionId: region.id,
     status: response.status,
     recordsInResponse: records.length,
     page: 1,
@@ -266,11 +269,11 @@ export async function onRequestGet({ request, env }) {
     const regions = [
       {
         name: "Flinders Island Tourism Region",
-        code: "RTAFLINDERS"
+        id: "49000326"
       },
       {
         name: "Flinders Island Local Government Area",
-        code: "LGAFI"
+        id: "49010613"
       }
     ];
 
@@ -295,21 +298,20 @@ export async function onRequestGet({ request, env }) {
         result => result.status === 200 && !result.error
       ),
       test: "All ATDW categories - Flinders Island",
+      geographicParameter: "rg",
       regionsTested: 2,
       uniqueRecordsOnFirstPages: uniqueProducts.size,
       results,
       note: [
         "Read-only preview.",
-        "Only page 1 of each region was requested.",
-        "Counts are not necessarily total ATDW records.",
-        "Region filter values require validation.",
+        "Only page 1 of each region requested.",
         "No listings imported or modified."
       ].join(" ")
     });
 
   } catch (err) {
     return json({
-      error: "ATDW all-categories test failed",
+      error: "ATDW geographic test failed",
       message: "Check the Preview function logs."
     }, 500);
   }
