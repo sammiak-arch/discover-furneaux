@@ -61,7 +61,12 @@ if (!env.ATDW_API_KEY) {
     url.searchParams.set('page', '1');
     url.searchParams.set('output', 'json');
   const response = await fetch(url.toString(), { headers: { Accept: 'application/json' }, redirect: 'manual' });
-    const body = await response.text();
+   return json({
+  status: response.status,
+  contentType: response.headers.get('content-type'),
+  redirectLocation: response.headers.get('location'),
+  responsePreview: body.slice(0, 200)
+});
     if (!response.ok) return json({ connected: false, upstreamStatus: response.status, message: 'ATDW request failed; check credentials and endpoint parameters.' }, 502);
     let parsed;
     try { parsed = JSON.parse(body); } catch { return json({ connected: true, format: 'non-JSON', message: 'ATDW responded, but JSON output format needs checking. No data was imported.' }); }
